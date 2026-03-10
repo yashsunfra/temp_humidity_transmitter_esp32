@@ -1,0 +1,168 @@
+//ESP32 TEMPERATURE AND HUMIDITY TRANSMITTER CODE
+
+#include <SPI.h>
+#include <LoRa.h>
+#include <WiFi.h>
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SH110X.h>
+#include <DHT.h>
+
+/* ---------- OLED ---------- */
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+Adafruit_SH1106G display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
+
+/* ---------- DHT SENSOR ---------- */
+#define DHTPIN 4
+#define DHTTYPE DHT11
+DHT dht(DHTPIN, DHTTYPE);
+
+/* ---------- LORA ---------- */
+#define LORA_SS    5
+#define LORA_RST   14
+#define LORA_DIO0  26
+#define LORA_FREQ  433E6
+
+/* ---------- TIMING ---------- */
+unsigned long lastSend = 0;
+unsigned long lastDisplayChange = 0;
+
+const unsigned long sendInterval = 300000;
+const unsigned long displayInterval  = 3000;
+
+/* ---------- DISPLAY STATE ---------- */
+int displayState = 0;
+
+/* ---------- SENSOR VALUES ---------- */
+float temperature = 0;
+float humidity = 0;
+
+/* ---------- MAC ADDRESS ---------- */
+String getMacAddress()
+{
+  uint64_t chipid = ESP.getEfuseMac();
+  char mac[18];
+
+  sprintf(mac,"%02X-%02X-%02X-%02X-%02X-%02X",
+          (uint8_t)(chipid >> 40),
+          (uint8_t)(chipid >> 32),
+          (uint8_t)(chipid >> 24),
+          (uint8_t)(chipid >> 16),
+          (uint8_t)(chipid >> 8),
+          (uint8_t)chipid);
+
+  return String(mac);
+}
+
+/* ---------- OLED UPDATE ---------- */
+void updateOLED()
+{
+  display.clearDisplay();
+  display.setCursor(0,0);
+  display.setTextSize(1);
+
+  switch(displayState)
+  {
+    case 0:
+      display.println("MAC Address");
+      display.println("---------------------");
+      display.setTextSize(2);
+      display.println(getMacAddress());
+      break;
+
+    case 1:
+      display.println("Temperature&Humidity");
+      display.println("---------------------");
+      display.setTextSize(2);
+      display.print(temperature);
+      display.println(" C");
+      display.print(humidity);
+      display.println(" %");
+    
+      break;
+  }
+
+  display.display();
+}
+
+/* ---------- SETUP ---------- */
+void setup()
+{
+  Serial.begin(115200);
+
+  WiFi.mode(WIFI_OFF);
+
+  dht.begin();
+
+
+  lastSend = millis();
+
+  /* LoRa */
+  LoRa.setPins(LORA_SS, LORA_RST, LORA_DIO0);
+  
+  if(!LoRa.begin(LORA_FREQ))
+    while(true);
+
+  LoRa.enableCrc();
+  LoRa.setSpreadingFactor(10);
+  LoRa.setSignalBandwidth(125E3);
+  LoRa.setCodingRate4(5);
+  
+
+//   /* OLED */
+  Wire.begin(21,22);
+
+  if(!display.begin(0x3C,true))
+    while(true);
+
+  display.setTextColor(SH110X_WHITE);
+
+     Serial.println("DHT System Ready");
+}
+
+/* ---------- LOOP ---------- */
+void loop()
+{
+  unsigned long now = millis();
+
+  /* -------- READ DHT -------- */
+  if(now - lastSend >= sendInterval)
+  {
+    lastSend += sendInterval;
+
+    temperature = dht.readTemperature();
+    humidity = dht.readHumidity();
+
+    if(!isnan(temperature) && !isnan(humidity))
+    {
+      String message =
+        "mac_address=" + getMacAddress() +
+        ",temp=" + String(temperature) +
+        ",humidity=" + String(humidity) +",status=temperature";
+
+      Serial.println(message);
+
+      //delay(random(500,2000));
+      LoRa.beginPacket();
+      LoRa.print(message);
+      LoRa.endPacket();
+
+      
+    }
+  }
+
+
+  /* -------- OLED ROTATION -------- */
+  if(now - lastDisplayChange >= displayInterval)
+  {
+    lastDisplayChange = now;
+
+    displayState++;
+
+    if(displayState > 1)
+      displayState = 0;
+
+    updateOLED();
+  }
+}
